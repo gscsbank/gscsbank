@@ -68,7 +68,9 @@ function doGet(e) {
 // HTTP POST REQUEST HANDLER (Receive form submissions from website & Admin updates)
 // ------------------------------------------------------------------------------
 function doPost(e) {
+  var lock = LockService.getScriptLock();
   try {
+    lock.waitLock(15000);
     if (!e || !e.postData || !e.postData.contents) {
       return createJsonResponse({ status: 'error', message: 'No post payload received' });
     }
@@ -131,6 +133,8 @@ function doPost(e) {
       status: 'error',
       message: err.toString()
     });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
   }
 }
 

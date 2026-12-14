@@ -945,24 +945,22 @@
       const url = this.getAppsScriptUrl();
       if (!url) return { success: false, error: 'No Apps Script URL configured.' };
 
-      const tasks = [];
-      // Push all news items
-      (this.data.newsAndAnnouncements || []).forEach(n => {
+      // Push all news items sequentially so Apps Script never hits concurrent row conflicts
+      for (const n of (this.data.newsAndAnnouncements || [])) {
         const payloadItem = {
           ...n,
           image: n.image || n.imageUrl || '',
           imageUrl: n.image || n.imageUrl || ''
         };
-        tasks.push(this.syncToAppsScript('submit', 'news', payloadItem));
-      });
-      // Push site configs
-      if (this.data.deletedNewsIds) tasks.push(this.syncSiteConfig('deletedNewsIds', this.data.deletedNewsIds));
-      if (this.data.products) tasks.push(this.syncSiteConfig('products', this.data.products));
-      if (this.data.interestRates) tasks.push(this.syncSiteConfig('interestRates', this.data.interestRates));
-      if (this.data.heroSlides) tasks.push(this.syncSiteConfig('heroSlides', this.data.heroSlides));
-      if (this.data.bankInfo) tasks.push(this.syncSiteConfig('bankInfo', this.data.bankInfo));
+        await this.syncToAppsScript('submit', 'news', payloadItem);
+      }
+      // Push site configs sequentially
+      if (this.data.deletedNewsIds) await this.syncSiteConfig('deletedNewsIds', this.data.deletedNewsIds);
+      if (this.data.products) await this.syncSiteConfig('products', this.data.products);
+      if (this.data.interestRates) await this.syncSiteConfig('interestRates', this.data.interestRates);
+      if (this.data.heroSlides) await this.syncSiteConfig('heroSlides', this.data.heroSlides);
+      if (this.data.bankInfo) await this.syncSiteConfig('bankInfo', this.data.bankInfo);
 
-      await Promise.all(tasks);
       return { success: true };
     }
 
