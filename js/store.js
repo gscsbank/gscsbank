@@ -952,14 +952,23 @@
           image: n.image || n.imageUrl || '',
           imageUrl: n.image || n.imageUrl || ''
         };
-        await this.syncToAppsScript('submit', 'news', payloadItem);
+        const r = await this.syncToAppsScript('submit', 'news', payloadItem);
+        if (r && r.success === false) return r;
       }
       // Push site configs sequentially
-      if (this.data.deletedNewsIds) await this.syncSiteConfig('deletedNewsIds', this.data.deletedNewsIds);
-      if (this.data.products) await this.syncSiteConfig('products', this.data.products);
-      if (this.data.interestRates) await this.syncSiteConfig('interestRates', this.data.interestRates);
-      if (this.data.heroSlides) await this.syncSiteConfig('heroSlides', this.data.heroSlides);
-      if (this.data.bankInfo) await this.syncSiteConfig('bankInfo', this.data.bankInfo);
+      const configs = [
+        ['deletedNewsIds', this.data.deletedNewsIds],
+        ['products', this.data.products],
+        ['interestRates', this.data.interestRates],
+        ['heroSlides', this.data.heroSlides],
+        ['bankInfo', this.data.bankInfo]
+      ];
+      for (const [k, v] of configs) {
+        if (v !== undefined) {
+          const r = await this.syncSiteConfig(k, v);
+          if (r && r.success === false) return r;
+        }
+      }
 
       return { success: true };
     }

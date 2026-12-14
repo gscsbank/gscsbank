@@ -1112,7 +1112,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     try {
       if (showFeedback && window.bankStore && typeof window.bankStore.pushAllToCloud === 'function') {
-        await window.bankStore.pushAllToCloud().catch(e => console.warn('Push to cloud note:', e));
+        const pushRes = await window.bankStore.pushAllToCloud();
+        if (pushRes && pushRes.success === false) {
+          if (badgeText) badgeText.textContent = 'Sync Error';
+          if (msgEl) msgEl.innerHTML = `<span class="text-red-600 font-semibold"><i class="fa-solid fa-circle-xmark"></i> Cloud Push දෝෂයක්: ${pushRes.error}</span>`;
+          alert('Google Sheet වෙත දත්ත යැවීමට නොහැකි විය:\n' + pushRes.error);
+          return;
+        }
       }
       const res = await window.bankStore.fetchFromAppsScript();
       if (res.success) {
