@@ -52,6 +52,7 @@ document.addEventListener('DOMContentLoaded', () => {
       try { renderProducts(); } catch(e) {}
       try { renderRates(); } catch(e) {}
       try { renderNews(); } catch(e) {}
+      try { renderTestimonials(); } catch(e) {}
       try { renderBranches(); } catch(e) {}
     });
 

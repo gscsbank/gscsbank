@@ -44,7 +44,8 @@ function doGet(e) {
         membershipApplications: getSheetDataAsObjects(ss, 'MemberApplications', getMembershipHeaders()),
         smartCoopApplications: getSheetDataAsObjects(ss, 'SmartCoopApplications', getSmartCoopHeaders()),
         feedbacks: getSheetDataAsObjects(ss, 'Feedback', getFeedbackHeaders()),
-        newsAndAnnouncements: getSheetDataAsObjects(ss, 'News', getNewsHeaders())
+        newsAndAnnouncements: getSheetDataAsObjects(ss, 'News', getNewsHeaders()),
+        siteConfig: getSiteConfig(ss)
       };
       
       return createJsonResponse({
@@ -90,7 +91,18 @@ function doPost(e) {
       return createJsonResponse({ status: deleted ? 'success' : 'not_found', id: payload.id });
     }
 
-    // 3. NEW SUBMISSIONS
+    // 3. SAVE SITE CONFIG (products, interestRates, heroSlides, bankInfo, deletedNewsIds)
+    if (action === 'saveConfig' || type === 'site_config') {
+      var cfgKey = payload.key || (data && data.key);
+      var cfgVal = (payload.value !== undefined) ? payload.value : (data && data.value);
+      if (!cfgKey) {
+        return createJsonResponse({ status: 'error', message: 'Missing site_config key' });
+      }
+      saveSiteConfig(ss, cfgKey, cfgVal);
+      return createJsonResponse({ status: 'success', type: 'site_config', key: cfgKey, receivedAt: new Date().toISOString() });
+    }
+
+    // 4. NEW SUBMISSIONS
     if (type === 'inquiry') {
       saveInquiry(ss, data);
     } else if (type === 'loan_payment') {
@@ -172,32 +184,58 @@ function saveLoanPayment(ss, item) {
 function saveMembership(ss, item) {
   var sheet = getOrCreateSheet(ss, 'MemberApplications', getMembershipHeaders());
   
-  // Save slip and signature to Drive
+  // Save slip, signature, and any ID / Birth Certificate images to Drive
   var receiptUrl = saveBase64Image(item.receiptImage, 'MemReceipt_' + (item.refId || Date.now()) + '.jpg');
   var signatureUrl = saveBase64Image(item.signatureImage, 'MemSignature_' + (item.refId || Date.now()) + '.png');
+  var idFrontUrl = saveBase64Image(item.idFrontImage, 'MemIdFront_' + (item.refId || Date.now()) + '.jpg');
+  var idBackUrl = saveBase64Image(item.idBackImage, 'MemIdBack_' + (item.refId || Date.now()) + '.jpg');
+  var birthFrontUrl = saveBase64Image(item.birthCertFrontImage, 'ChildBirthFront_' + (item.refId || Date.now()) + '.jpg');
+  var birthBackUrl = saveBase64Image(item.birthCertBackImage, 'ChildBirthBack_' + (item.refId || Date.now()) + '.jpg');
+
+  // Build sanitized full payload JSON (for Child Savings & External Deposit fields)
+  var cleanItem = {};
+  for (var k in item) {
+    if (Object.prototype.hasOwnProperty.call(item, k)) {
+      cleanItem[k] = item[k];
+    }
+  }
+  if (receiptUrl) cleanItem.receiptImage = receiptUrl;
+  if (signatureUrl) cleanItem.signatureImage = signatureUrl;
+  if (idFrontUrl) cleanItem.idFrontImage = idFrontUrl;
+  if (idBackUrl) cleanItem.idBackImage = idBackUrl;
+  if (birthFrontUrl) cleanItem.birthCertFrontImage = birthFrontUrl;
+  if (birthBackUrl) cleanItem.birthCertBackImage = birthBackUrl;
+
+  var payloadJson = '';
+  try {
+    payloadJson = JSON.stringify(cleanItem);
+    if (payloadJson.length > 48000) payloadJson = '';
+  } catch (e) {
+    payloadJson = '';
+  }
 
   var row = [
     item.id || ('mem-' + Date.now()),
     item.refId || ('GSCS-MEM-' + Math.floor(100000 + Math.random() * 900000)),
     item.submittedAt || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'),
-    item.fullName || '',
+    item.fullName || item.childFullName || '',
     item.nameWithInitials || '',
     item.nameEnglishCaps || '',
-    item.nic || '',
+    item.nic || item.guardianNic || '',
     item.gender || '',
-    item.dob || '',
+    item.dob || item.childDob || '',
     item.maritalStatus || '',
     item.address || '',
     item.city || '',
     item.gnDivision || '',
     item.religion || '',
-    item.phone || '',
+    item.phone || item.guardianPhone || '',
     item.whatsapp || '',
     item.email || '',
-    item.nomineeName || '',
-    item.nomineeNic || '',
+    item.nomineeName || item.guardianFullName || '',
+    item.nomineeNic || item.guardianNic || '',
     item.nomineeGender || '',
-    item.nomineeRelationship || '',
+    item.nomineeRelationship || item.guardianRelationship || '',
     item.businessName || '',
     item.occupation || '',
     item.businessAddress || '',
@@ -207,12 +245,16 @@ function saveMembership(ss, item) {
     item.totalPaid || 6000,
     item.bankAccount || '',
     item.paymentRef || '',
-    receiptUrl || item.receiptImage || '',
-    signatureUrl || item.signatureImage || '',
+    receiptUrl || '',
+    signatureUrl || '',
     item.status || 'pending',
     item.reviewNotes || '',
-    item.reviewedAt || ''
+    item.reviewedAt || '',
+    item.appType || '',
+    payloadJson
   ];
+  // Ensure existing sheet has payloadJson header if created earlier
+  ensureHeaders(sheet, getMembershipHeaders());
   sheet.appendRow(row);
 }
 
@@ -267,36 +309,14 @@ function saveFeedback(ss, item) {
 // 6. News & Announcements (පුවත් සහ නිවේදන)
 function saveNews(ss, item) {
   var sheet = getOrCreateSheet(ss, 'News', getNewsHeaders());
+  var rawImage = item.imageUrl || item.image || '';
+  var resolvedImage = saveBase64Image(rawImage, 'NewsImg_' + (item.id || Date.now()) + '.jpg');
 
   // Check if news item already exists (by id) — update it
   var values = sheet.getDataRange().getValues();
   var headers = values[0] || [];
   var idCol = headers.indexOf('id');
-  if (idCol >= 0) {
-    for (var r = 1; r < values.length; r++) {
-      if (String(values[r][idCol]) === String(item.id)) {
-        // Update existing row (all fields including new ones)
-        sheet.getRange(r + 1, 1, 1, headers.length).setValues([[
-          item.id || '',
-          item.title || '',
-          item.titleEn || '',
-          item.content || item.summary || '',
-          item.summary || item.content || '',
-          item.category || '',
-          item.date || '',
-          item.isPublished !== false ? 'YES' : 'NO',
-          item.imageUrl || item.image || '',
-          item.urgent ? 'YES' : 'NO',
-          item.badgeColor || 'bg-[#0B0D7C]',
-          item.updatedAt || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm')
-        ]]);
-        return;
-      }
-    }
-  }
-
-  // New row (all fields)
-  var row = [
+  var rowData = [
     item.id || ('news-' + Date.now()),
     item.title || '',
     item.titleEn || '',
@@ -305,12 +325,22 @@ function saveNews(ss, item) {
     item.category || 'general',
     item.date || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'),
     item.isPublished !== false ? 'YES' : 'NO',
-    item.imageUrl || item.image || '',
+    resolvedImage,
     item.urgent ? 'YES' : 'NO',
     item.badgeColor || 'bg-[#0B0D7C]',
     item.updatedAt || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm')
   ];
-  sheet.appendRow(row);
+
+  if (idCol >= 0) {
+    for (var r = 1; r < values.length; r++) {
+      if (String(values[r][idCol]) === String(item.id)) {
+        sheet.getRange(r + 1, 1, 1, rowData.length).setValues([rowData]);
+        return;
+      }
+    }
+  }
+
+  sheet.appendRow(rowData);
 }
 
 // ------------------------------------------------------------------------------
@@ -354,8 +384,13 @@ function deleteRecord(ss, type, id) {
   if (!sheet) return false;
   
   var values = sheet.getDataRange().getValues();
+  if (values.length <= 1) return false;
+  var headers = values[0];
+  var idColIdx = headers.indexOf('id');
+  if (idColIdx === -1) idColIdx = 0;
+
   for (var r = 1; r < values.length; r++) {
-    if (values[r][0] == id) {
+    if (String(values[r][idColIdx]) === String(id)) {
       sheet.deleteRow(r + 1);
       return true;
     }
@@ -411,7 +446,8 @@ function saveBase64Image(base64Data, filename) {
     return 'https://drive.google.com/thumbnail?id=' + file.getId() + '&sz=w1200';
   } catch (err) {
     Logger.log('Drive image save note: ' + err.message);
-    return base64Data; // fallback to base64 if Drive fails
+    // Never return huge base64 strings that exceed Google Sheets 50,000-char cell limit
+    return (base64Data.length <= 45000) ? base64Data : '';
   }
 }
 
@@ -493,8 +529,107 @@ function getMembershipHeaders() {
     'nomineeName', 'nomineeNic', 'nomineeGender', 'nomineeRelationship',
     'businessName', 'occupation', 'businessAddress', 'businessPhone',
     'shareCapital', 'savingsDeposit', 'totalPaid', 'bankAccount', 'paymentRef',
-    'receiptImage', 'signatureImage', 'status', 'reviewNotes', 'reviewedAt'
+    'receiptImage', 'signatureImage', 'status', 'reviewNotes', 'reviewedAt',
+    'appType', 'payloadJson'
   ];
+}
+
+function ensureHeaders(sheet, expectedHeaders) {
+  var lastCol = sheet.getLastColumn();
+  if (lastCol < expectedHeaders.length) {
+    var existing = lastCol > 0 ? sheet.getRange(1, 1, 1, lastCol).getValues()[0] : [];
+    for (var i = existing.length; i < expectedHeaders.length; i++) {
+      sheet.getRange(1, i + 1).setValue(expectedHeaders[i])
+        .setBackground('#0B0D7C').setFontColor('#FFFFFF').setFontWeight('bold');
+    }
+  }
+}
+
+// ------------------------------------------------------------------------------
+// SITE CONFIG STORAGE (Products, Interest Rates, Hero Banners, Bank Info, Deleted News)
+// ------------------------------------------------------------------------------
+function getSiteConfigHeaders() {
+  return ['key', 'chunkIndex', 'value', 'updatedAt'];
+}
+
+function sanitizeConfigImages(obj, keyPrefix) {
+  if (!obj) return obj;
+  if (Array.isArray(obj)) {
+    return obj.map(function(item, idx) {
+      return sanitizeConfigImages(item, keyPrefix + '_' + idx);
+    });
+  }
+  if (typeof obj === 'object') {
+    var out = {};
+    for (var k in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, k)) {
+        var val = obj[k];
+        if (typeof val === 'string' && val.indexOf('data:image') === 0) {
+          out[k] = saveBase64Image(val, 'Config_' + keyPrefix + '_' + k + '_' + Date.now() + '.jpg');
+        } else if (typeof val === 'object' && val !== null) {
+          out[k] = sanitizeConfigImages(val, keyPrefix + '_' + k);
+        } else {
+          out[k] = val;
+        }
+      }
+    }
+    return out;
+  }
+  return obj;
+}
+
+function saveSiteConfig(ss, key, value) {
+  var sheet = getOrCreateSheet(ss, 'SiteConfig', getSiteConfigHeaders());
+  var sanitized = sanitizeConfigImages(value, key);
+  var jsonStr = JSON.stringify(sanitized);
+  var nowStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+
+  // Remove existing rows for this key
+  var values = sheet.getDataRange().getValues();
+  for (var r = values.length - 1; r >= 1; r--) {
+    if (String(values[r][0]) === String(key)) {
+      sheet.deleteRow(r + 1);
+    }
+  }
+
+  // Split into 40,000-char chunks so no cell ever exceeds Google Sheets 50k limit
+  var chunkSize = 40000;
+  var totalChunks = Math.max(1, Math.ceil(jsonStr.length / chunkSize));
+  for (var i = 0; i < totalChunks; i++) {
+    var chunk = jsonStr.substring(i * chunkSize, (i + 1) * chunkSize);
+    sheet.appendRow([key, i, chunk, nowStr]);
+  }
+}
+
+function getSiteConfig(ss) {
+  var sheet = ss.getSheetByName('SiteConfig');
+  if (!sheet) return {};
+  var values = sheet.getDataRange().getValues();
+  if (!values || values.length <= 1) return {};
+
+  var grouped = {};
+  for (var r = 1; r < values.length; r++) {
+    var k = String(values[r][0] || '');
+    var idx = Number(values[r][1] || 0);
+    var chunk = String(values[r][2] || '');
+    if (!k) continue;
+    if (!grouped[k]) grouped[k] = [];
+    grouped[k].push({ idx: idx, chunk: chunk });
+  }
+
+  var result = {};
+  for (var key in grouped) {
+    if (Object.prototype.hasOwnProperty.call(grouped, key)) {
+      grouped[key].sort(function(a, b) { return a.idx - b.idx; });
+      var fullStr = grouped[key].map(function(c) { return c.chunk; }).join('');
+      try {
+        result[key] = JSON.parse(fullStr);
+      } catch (e) {
+        Logger.log('SiteConfig parse error for ' + key + ': ' + e.message);
+      }
+    }
+  }
+  return result;
 }
 
 function getSmartCoopHeaders() {

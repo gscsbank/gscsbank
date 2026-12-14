@@ -1111,10 +1111,18 @@ document.addEventListener('DOMContentLoaded', () => {
     if (badgeText) badgeText.textContent = 'Syncing from Cloud...';
 
     try {
+      if (showFeedback && window.bankStore && typeof window.bankStore.pushAllToCloud === 'function') {
+        await window.bankStore.pushAllToCloud().catch(e => console.warn('Push to cloud note:', e));
+      }
       const res = await window.bankStore.fetchFromAppsScript();
       if (res.success) {
         if (badgeText) badgeText.textContent = 'Cloud Sync Connected';
-        // Immediately re-render all submission tables
+        // Immediately re-render all admin content & submission tables
+        try { renderNewsTable(); } catch(e) {}
+        try { renderProductsList(); } catch(e) {}
+        try { renderRatesEditor(); } catch(e) {}
+        try { renderSlidersEditor(); } catch(e) {}
+        try { renderBankInfoForm(); } catch(e) {}
         try { renderInquiriesTable(); } catch(e) {}
         try { renderApplicationsTable(); } catch(e) {}
         try { renderLoanPaymentsTable(); } catch(e) {}
@@ -1123,7 +1131,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try { renderOverview(); } catch(e) {}
 
         if (showFeedback) {
-          showAdminToast('Google Sheet එකෙන් නවතම දත්ත සාර්ථකව ලබාගන්නා ලදී!');
+          showAdminToast('Google Sheet සමඟ සියලුම දත්ත සාර්ථකව සමමුහුර්ත (Live Sync) විය!');
         }
       } else {
         if (badgeText) badgeText.textContent = 'Sync Idle';

@@ -10,6 +10,7 @@
       this.data = this.loadData();
       this.listeners = [];
       this.firebaseInitialized = false;
+      this.cloudSynced = false;
       this.initFirebaseIfConfigured();
       this.loadRepoDataJson();
       if (this.getAppsScriptUrl()) {
@@ -59,6 +60,10 @@
       try {
         const res = await fetch('data.json?_t=' + Date.now());
         if (res.ok) {
+          if (this.cloudSynced) {
+            console.log('[Store] Skipping data.json overwrite because live cloud data is already loaded.');
+            return;
+          }
           const repoData = await res.json();
           if (repoData && repoData.bankInfo) {
             console.log('[Store] Live data.json loaded from repository.');
@@ -192,6 +197,7 @@
         imageUrl: savedItem.image || savedItem.imageUrl || ''
       };
       this.syncToAppsScript('submit', 'news', payloadItem);
+      this.syncSiteConfig('deletedNewsIds', this.data.deletedNewsIds || []);
       this.triggerAutoPushToGitHub('News saved: ' + (savedItem.title || ''));
     }
 
@@ -207,6 +213,7 @@
 
       // Delete from Google Sheets cloud
       this.syncToAppsScript('delete', 'news', { id: strId });
+      this.syncSiteConfig('deletedNewsIds', this.data.deletedNewsIds);
       this.triggerAutoPushToGitHub('News deleted: ' + strId);
     }
 
@@ -218,6 +225,7 @@
     updateRates(newRates) {
       this.data.interestRates = { ...this.data.interestRates, ...newRates };
       this.save();
+      this.syncSiteConfig('interestRates', this.data.interestRates);
       this.triggerAutoPushToGitHub('Rates updated');
     }
 
@@ -227,6 +235,7 @@
       if (idx >= 0) {
         list[idx] = { ...list[idx], ...updatedFields };
         this.save();
+        this.syncSiteConfig('interestRates', this.data.interestRates);
         this.triggerAutoPushToGitHub('Fixed deposit rate updated');
       }
     }
@@ -236,12 +245,14 @@
       item.id = item.id || 'fd-' + Date.now();
       this.data.interestRates.fixedDeposits.push(item);
       this.save();
+      this.syncSiteConfig('interestRates', this.data.interestRates);
       this.triggerAutoPushToGitHub('Fixed deposit rate added');
     }
 
     deleteFixedDepositRate(id) {
       this.data.interestRates.fixedDeposits = (this.data.interestRates.fixedDeposits || []).filter(r => r.id !== id);
       this.save();
+      this.syncSiteConfig('interestRates', this.data.interestRates);
       this.triggerAutoPushToGitHub('Fixed deposit rate deleted');
     }
 
@@ -251,6 +262,7 @@
       if (idx >= 0) {
         list[idx] = { ...list[idx], ...updatedFields };
         this.save();
+        this.syncSiteConfig('interestRates', this.data.interestRates);
         this.triggerAutoPushToGitHub('Savings rate updated');
       }
     }
@@ -261,6 +273,7 @@
       if (idx >= 0) {
         list[idx] = { ...list[idx], ...updatedFields };
         this.save();
+        this.syncSiteConfig('interestRates', this.data.interestRates);
         this.triggerAutoPushToGitHub('Loan rate updated');
       }
     }
@@ -280,12 +293,14 @@
         this.data.products.push(prod);
       }
       this.save();
+      this.syncSiteConfig('products', this.data.products);
       this.triggerAutoPushToGitHub('Product saved: ' + (prod.title || ''));
     }
 
     deleteProduct(id) {
       this.data.products = (this.data.products || []).filter(p => p.id !== id);
       this.save();
+      this.syncSiteConfig('products', this.data.products);
       this.triggerAutoPushToGitHub('Product deleted: ' + id);
     }
 
@@ -304,12 +319,14 @@
         this.data.heroSlides.push(slide);
       }
       this.save();
+      this.syncSiteConfig('heroSlides', this.data.heroSlides);
       this.triggerAutoPushToGitHub('Hero slide saved');
     }
 
     deleteHeroSlide(id) {
       this.data.heroSlides = (this.data.heroSlides || []).filter(s => s.id !== id);
       this.save();
+      this.syncSiteConfig('heroSlides', this.data.heroSlides);
       this.triggerAutoPushToGitHub('Hero slide deleted: ' + id);
     }
 
@@ -321,6 +338,7 @@
     updateBankInfo(info) {
       this.data.bankInfo = { ...this.data.bankInfo, ...info };
       this.save();
+      this.syncSiteConfig('bankInfo', this.data.bankInfo);
       this.triggerAutoPushToGitHub('Bank info updated');
     }
 
@@ -869,11 +887,11 @@
       }
     }
 
-    syncToAppsScript(action, type, data) {
+    async syncToAppsScript(action, type, data) {
       const url = this.getAppsScriptUrl();
       if (!url) {
         console.log(`[Store] Note: Apps Script URL not configured yet. Record saved locally (${type}).`);
-        return Promise.resolve(null);
+        return null;
       }
 
       const payload = {
@@ -882,20 +900,70 @@
         data: data || {},
         id: data && data.id ? data.id : undefined,
         status: data && data.status ? data.status : undefined,
-        notes: data && data.notes !== undefined ? data.notes : undefined
+        notes: data && data.notes !== undefined ? data.notes : undefined,
+        key: data && data.key ? data.key : undefined,
+        value: data && data.value !== undefined ? data.value : undefined
       };
-      return fetch(url, {
-        method: 'POST',
-        mode: 'no-cors',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload)
-      }).then(() => {
-        console.log(`[AppsScript Sync] POST ${action} for ${type} sent successfully.`);
-        return { success: true };
-      }).catch(err => {
-        console.warn(`[AppsScript Sync Notice] ${action} ${type}:`, err);
-        return { success: false, error: err.message };
+
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          redirect: 'follow',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload)
+        });
+        const json = await res.json().catch(() => null);
+        if (json && json.status === 'error') {
+          console.error(`[AppsScript Sync Error] ${action} ${type}:`, json.message);
+          return { success: false, error: json.message };
+        }
+        console.log(`[AppsScript Sync] POST ${action} for ${type} completed.`, json || '');
+        return { success: true, response: json };
+      } catch (err) {
+        // Fallback to no-cors only if CORS response reading failed
+        try {
+          await fetch(url, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload)
+          });
+          console.log(`[AppsScript Sync] POST ${action} for ${type} sent via no-cors fallback.`);
+          return { success: true, fallback: true };
+        } catch (fallbackErr) {
+          console.warn(`[AppsScript Sync Notice] ${action} ${type}:`, fallbackErr);
+          return { success: false, error: fallbackErr.message };
+        }
+      }
+    }
+
+    syncSiteConfig(key, value) {
+      return this.syncToAppsScript('saveConfig', 'site_config', { key, value });
+    }
+
+    async pushAllToCloud() {
+      const url = this.getAppsScriptUrl();
+      if (!url) return { success: false, error: 'No Apps Script URL configured.' };
+
+      const tasks = [];
+      // Push all news items
+      (this.data.newsAndAnnouncements || []).forEach(n => {
+        const payloadItem = {
+          ...n,
+          image: n.image || n.imageUrl || '',
+          imageUrl: n.image || n.imageUrl || ''
+        };
+        tasks.push(this.syncToAppsScript('submit', 'news', payloadItem));
       });
+      // Push site configs
+      if (this.data.deletedNewsIds) tasks.push(this.syncSiteConfig('deletedNewsIds', this.data.deletedNewsIds));
+      if (this.data.products) tasks.push(this.syncSiteConfig('products', this.data.products));
+      if (this.data.interestRates) tasks.push(this.syncSiteConfig('interestRates', this.data.interestRates));
+      if (this.data.heroSlides) tasks.push(this.syncSiteConfig('heroSlides', this.data.heroSlides));
+      if (this.data.bankInfo) tasks.push(this.syncSiteConfig('bankInfo', this.data.bankInfo));
+
+      await Promise.all(tasks);
+      return { success: true };
     }
 
     async fetchFromAppsScript() {
@@ -922,8 +990,33 @@
 
     mergeCloudData(cloudData) {
       if (!cloudData) return;
+      this.cloudSynced = true;
 
-      const mergeList = (localList = [], remoteList = []) => {
+      // 0. Merge SiteConfig (deletedNewsIds, bankInfo, products, interestRates, heroSlides)
+      if (cloudData.siteConfig && typeof cloudData.siteConfig === 'object') {
+        const cfg = cloudData.siteConfig;
+        if (Array.isArray(cfg.deletedNewsIds)) {
+          const mergedDeleted = new Set([
+            ...(this.data.deletedNewsIds || []).map(String),
+            ...cfg.deletedNewsIds.map(String)
+          ]);
+          this.data.deletedNewsIds = Array.from(mergedDeleted);
+        }
+        if (cfg.bankInfo && typeof cfg.bankInfo === 'object') {
+          this.data.bankInfo = { ...this.data.bankInfo, ...cfg.bankInfo };
+        }
+        if (Array.isArray(cfg.products) && cfg.products.length > 0) {
+          this.data.products = cfg.products;
+        }
+        if (cfg.interestRates && typeof cfg.interestRates === 'object') {
+          this.data.interestRates = { ...this.data.interestRates, ...cfg.interestRates };
+        }
+        if (Array.isArray(cfg.heroSlides) && cfg.heroSlides.length > 0) {
+          this.data.heroSlides = cfg.heroSlides;
+        }
+      }
+
+      const mergeList = (localList = [], remoteList = [], reconstructFn = null) => {
         const map = new Map();
         const refMap = new Map();
 
@@ -937,8 +1030,9 @@
         });
 
         // 2. Merge remote items: if matched, merge remote properties; if new, add it
-        (remoteList || []).forEach(remoteItem => {
-          if (!remoteItem) return;
+        (remoteList || []).forEach(rawRemote => {
+          if (!rawRemote) return;
+          const remoteItem = reconstructFn ? reconstructFn(rawRemote) : rawRemote;
           const kId = remoteItem.id ? String(remoteItem.id) : '';
           const kRef = remoteItem.refId ? String(remoteItem.refId) : '';
 
@@ -957,6 +1051,16 @@
         return Array.from(map.values());
       };
 
+      const reconstructMembership = (raw) => {
+        if (raw && raw.payloadJson && typeof raw.payloadJson === 'string') {
+          try {
+            const parsed = JSON.parse(raw.payloadJson);
+            return { ...parsed, ...raw, payloadJson: undefined };
+          } catch (e) {}
+        }
+        return raw;
+      };
+
       if (Array.isArray(cloudData.inquiries)) {
         this.data.inquiries = mergeList(this.data.inquiries, cloudData.inquiries);
       }
@@ -964,7 +1068,7 @@
         this.data.loanPayments = mergeList(this.data.loanPayments, cloudData.loanPayments);
       }
       if (Array.isArray(cloudData.membershipApplications)) {
-        this.data.membershipApplications = mergeList(this.data.membershipApplications, cloudData.membershipApplications);
+        this.data.membershipApplications = mergeList(this.data.membershipApplications, cloudData.membershipApplications, reconstructMembership);
       }
       if (Array.isArray(cloudData.smartCoopApplications)) {
         this.data.smartCoopApplications = mergeList(this.data.smartCoopApplications, cloudData.smartCoopApplications);
